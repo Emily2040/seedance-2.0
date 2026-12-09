@@ -63,7 +63,7 @@ class EvalRunProviderTests(unittest.TestCase):
         config = eval_run.PROVIDER_CONFIGS["minimax"]
 
         self.assertEqual(config.default_model, "MiniMax-M3.1-Flash")
-        self.assertEqual(config.models, ("MiniMax-M3.1-Flash", "MiniMax-M3"))
+        self.assertEqual(config.models, ("MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"))
         self.assertEqual(
             config.legacy_models,
             (
@@ -93,9 +93,10 @@ class EvalRunProviderTests(unittest.TestCase):
         self.assertEqual(config.api_key_env, "MINIMAX_API_KEY")
         self.assertEqual(endpoint, "https://api.minimax.io/anthropic/v1/messages")
         self.assertEqual(model, "MiniMax-M3.1-Flash")
+        self.assertEqual(eval_run.resolve_provider("minimax", "global_en", "MiniMax-M4")[2], "MiniMax-M4")
         with self.assertRaisesRegex(ValueError, "not supported") as caught:
             eval_run.resolve_provider("minimax", "global_en", "unsupported")
-        self.assertIn("choose MiniMax-M3.1-Flash, MiniMax-M3", str(caught.exception))
+        self.assertIn("choose MiniMax-M3.1-Flash, MiniMax-M4, MiniMax-M3", str(caught.exception))
         self.assertNotIn("MiniMax-M2", str(caught.exception))
         for region in ("global_en", "cn_zh"):
             for supported in config.models + config.legacy_models:

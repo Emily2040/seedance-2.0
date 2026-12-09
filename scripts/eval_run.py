@@ -98,13 +98,13 @@ except OSError:
     # Zip imports are valid for packaging/discovery. A real harness run still
     # fails closed when it binds execution to a frozen regular source file.
     _EXECUTED_EVALUATOR_PATH = None
-_EXECUTED_EVALUATOR_SOURCE_SHA256 = "aba3519d960e243e214c34f997eb4bb512ffad944d83d1e5f9373f4dafe7bc2c"
+_EXECUTED_EVALUATOR_SOURCE_SHA256 = "844881f7367109d2171176e693897f62a8ac905770d1b53d579ddf291b93e115"
 
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 API_URL = ANTHROPIC_API_URL
 ANTHROPIC_VERSION = "2023-06-01"
 DEFAULT_MODEL = "claude-sonnet-4-6"
-MINIMAX_MODELS = ("MiniMax-M3.1-Flash", "MiniMax-M3")
+MINIMAX_MODELS = ("MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3")
 # Explicit legacy selections remain reproducible without advertising them as
 # current choices. Availability is still determined by the provider.
 MINIMAX_LEGACY_MODELS = (

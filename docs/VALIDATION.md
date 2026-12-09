@@ -148,7 +148,7 @@ python scripts/eval_run.py --provider minimax --region cn_zh --model MiniMax-M3 
 python scripts/eval_run.py --provider orcarouter --limit 1
 ```
 
-MiniMax defaults to `MiniMax-M3.1-Flash`; `MiniMax-M3` is the current alternate.
+MiniMax defaults to `MiniMax-M3.1-Flash`. Use `--model MiniMax-M4` or `--model MiniMax-M3` to select an alternative.
 Explicit older MiniMax model IDs remain accepted for saved commands and judge
 model overrides, subject to provider availability. The
 [global](https://platform.minimax.io/docs/api-reference/text-anthropic-api) and
