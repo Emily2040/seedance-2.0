@@ -98,7 +98,7 @@ except OSError:
     # Zip imports are valid for packaging/discovery. A real harness run still
     # fails closed when it binds execution to a frozen regular source file.
     _EXECUTED_EVALUATOR_PATH = None
-_EXECUTED_EVALUATOR_SOURCE_SHA256 = "ad357e29d441220b7344f79014023b69a544943b43a6eac3789231a6d47d4fad"
+_EXECUTED_EVALUATOR_SOURCE_SHA256 = "b1beec193fe188279b33a3e4efed779e507f67baa46d7c4ffcb3d146cf6592a6"
 
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 API_URL = ANTHROPIC_API_URL
@@ -131,6 +131,13 @@ ORCAROUTER_MODEL_ECHOES = {
     "anthropic/claude-sonnet-4.6": ("claude-sonnet-4.6", "claude-sonnet-4-6"),
     "anthropic/claude-opus-4.7": ("claude-opus-4.7", "claude-opus-4-7"),
 }
+NODECODE_API_URL = "https://api.nodecode.ai/v1/messages"
+# Deliberately limited to Cyber v1, whose Anthropic Messages response envelope
+# was reviewed directly (2026-12-10); other catalog entries (such as classifier
+# or image models) need separate contract review. See docs/NODECODE_EVAL.md.
+NODECODE_MODELS = (
+    "nodecode-cyber-v1",
+)
 MAX_SOURCE_FILES = 24
 SOURCE_MANIFEST_PATH = "evals/source-manifest.json"
 EVALUATOR_HARNESS_PATHS = frozenset({"scripts/eval_run.py", "scripts/eval_ledger_format.py"})
@@ -246,6 +253,7 @@ class ProviderConfig:
     auth_header: str = "x-api-key"
     auth_prefix: str = ""
     response_schema: str = "anthropic"
+    disable_thinking: bool = False
 
 
 PROVIDER_CONFIGS = {
@@ -272,6 +280,16 @@ PROVIDER_CONFIGS = {
         endpoints={"global_en": ORCAROUTER_API_URL},
         models=ORCAROUTER_MODELS,
         response_schema="orcarouter",
+    ),
+    "nodecode": ProviderConfig(
+        api_key_env="NODECODE_API_KEY",
+        default_model=NODECODE_MODELS[0],
+        endpoints={"global_en": NODECODE_API_URL},
+        models=NODECODE_MODELS,
+        auth_header="Authorization",
+        auth_prefix="Bearer ",
+        response_schema="nodecode",
+        disable_thinking=True,
     ),
 }
 REGIONS = tuple(
@@ -1702,7 +1720,7 @@ def _is_rfc3339(value: object) -> bool:
 def _validate_usage(usage: object, provider: ProviderConfig) -> None:
     if not isinstance(usage, dict):
         raise ProviderResponseError("model API response has invalid usage")
-    if provider.response_schema == "minimax":
+    if provider.response_schema in ("minimax", "nodecode"):
         allowed_fields = USAGE_REQUIRED_TOKEN_FIELDS | USAGE_NULLABLE_TOKEN_FIELDS
     elif provider.response_schema in ("anthropic", "orcarouter"):
         allowed_fields = (
@@ -1739,7 +1757,7 @@ def _validate_usage(usage: object, provider: ProviderConfig) -> None:
             raise ProviderResponseError(
                 f"model API response has invalid usage.{field}"
             )
-    if provider.response_schema == "minimax":
+    if provider.response_schema in ("minimax", "nodecode"):
         return
     for field in USAGE_STRING_FIELDS:
         if field not in usage or usage[field] is None:
@@ -2118,6 +2136,21 @@ def _validate_provider_legacy_fields(
                     "Anthropic response has invalid stop_details"
                 )
         return
+    if provider.response_schema == "nodecode":
+        _reject_extra_keys(
+            body,
+            common | {"stop_sequence"},
+            "Nodecode response",
+        )
+        if "stop_sequence" not in body:
+            raise ProviderResponseError(
+                "Nodecode response is missing completion field: stop_sequence"
+            )
+        if body["stop_sequence"] is not None and not isinstance(
+            body["stop_sequence"], str
+        ):
+            raise ProviderResponseError("Nodecode response has invalid stop_sequence")
+        return
     if provider.response_schema != "minimax":
         raise ProviderResponseError(
             f"unsupported provider response schema: {provider.response_schema!r}"
@@ -2187,13 +2220,16 @@ def _call_api_unredacted(
         raise ProviderResponseError(
             "model API credential is not a valid HTTP header value"
         )
-    payload = json.dumps({
+    request_body: dict[str, object] = {
         "model": model,
         "max_tokens": max_tokens,
         "stream": False,
         "system": system,
         "messages": [{"role": "user", "content": user}],
-    }).encode("utf-8")
+    }
+    if provider.disable_thinking:
+        request_body["thinking"] = {"type": "disabled"}
+    payload = json.dumps(request_body).encode("utf-8")
     req = urllib.request.Request(endpoint, data=payload, method="POST")
     req.add_header(provider.auth_header, provider.auth_prefix + api_key)
     req.add_header("anthropic-version", ANTHROPIC_VERSION)
@@ -2247,9 +2283,13 @@ def _call_api_unredacted(
             "model response did not complete normally: "
             f"stop_reason={stop_reason!r}"
         )
-    if provider.response_schema == "anthropic" and body["stop_sequence"] is not None:
+    if (
+        provider.response_schema in ("anthropic", "nodecode")
+        and body["stop_sequence"] is not None
+    ):
+        label = "Anthropic" if provider.response_schema == "anthropic" else "Nodecode"
         raise ProviderResponseError(
-            "Anthropic end_turn response must have a null stop_sequence"
+            f"{label} end_turn response must have a null stop_sequence"
         )
     if provider.response_schema == "anthropic" and body.get("stop_details") is not None:
         raise ProviderResponseError(

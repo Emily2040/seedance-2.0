@@ -34,6 +34,8 @@ def completion_payload(provider_name: str, model: str) -> dict:
         # message envelope but echoes the *upstream* model id.
         payload["stop_sequence"] = None
         payload["model"] = model.split("/", 1)[-1]
+    elif provider_name == "nodecode":
+        payload["stop_sequence"] = None
     return payload
 
 
@@ -287,6 +289,7 @@ class EvalRunProviderTests(unittest.TestCase):
             ("minimax", "global_en"),
             ("minimax", "cn_zh"),
             ("orcarouter", "global_en"),
+            ("nodecode", "global_en"),
         ):
             with self.subTest(provider=provider_name, region=region):
                 provider, endpoint, model = eval_run.resolve_provider(
@@ -314,6 +317,7 @@ class EvalRunProviderTests(unittest.TestCase):
             ("minimax", "global_en"),
             ("minimax", "cn_zh"),
             ("orcarouter", "global_en"),
+            ("nodecode", "global_en"),
         ):
             provider, endpoint, model = eval_run.resolve_provider(
                 provider_name, region, None
@@ -1236,6 +1240,150 @@ class EvalRunProviderTests(unittest.TestCase):
 
         self.assertEqual(result, 2)
         self.assertIn("ORCAROUTER_API_KEY not set", output.getvalue())
+
+    def test_nodecode_configuration_matches_current_models_and_endpoint(self) -> None:
+        config = eval_run.PROVIDER_CONFIGS["nodecode"]
+
+        self.assertEqual(config.api_key_env, "NODECODE_API_KEY")
+        self.assertEqual(config.default_model, "nodecode-cyber-v1")
+        self.assertEqual(
+            config.endpoints,
+            {"global_en": "https://api.nodecode.ai/v1/messages"},
+        )
+        self.assertEqual(config.auth_header, "Authorization")
+        self.assertEqual(config.auth_prefix, "Bearer ")
+        self.assertEqual(config.response_schema, "nodecode")
+        self.assertTrue(config.disable_thinking)
+        self.assertEqual(eval_run.NODECODE_MODELS, ("nodecode-cyber-v1",))
+        self.assertNotIn("nodecode-decide-v1", eval_run.NODECODE_MODELS)
+        self.assertNotIn("nodecode-image-v1", eval_run.NODECODE_MODELS)
+
+    def test_nodecode_defaults_and_validation(self) -> None:
+        _, endpoint, model = eval_run.resolve_provider("nodecode", "global_en", None)
+
+        self.assertEqual(endpoint, "https://api.nodecode.ai/v1/messages")
+        self.assertEqual(model, "nodecode-cyber-v1")
+        for supported in eval_run.NODECODE_MODELS:
+            self.assertEqual(
+                eval_run.resolve_provider("nodecode", "global_en", supported)[2],
+                supported,
+            )
+        with self.assertRaisesRegex(ValueError, "not supported"):
+            eval_run.resolve_provider("nodecode", "global_en", "unsupported")
+        with self.assertRaisesRegex(ValueError, "region 'cn_zh'"):
+            eval_run.resolve_provider("nodecode", "cn_zh", None)
+
+    def test_nodecode_request_uses_messages_endpoint_bearer_auth_and_disabled_thinking(self) -> None:
+        config, endpoint, model = eval_run.resolve_provider("nodecode", "global_en", None)
+        payload = completion_payload("nodecode", model)
+        payload["usage"].update(
+            {
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+            }
+        )
+        with mock.patch.object(
+            eval_run,
+            "_open_provider_request",
+            return_value=FakeResponse(payload),
+        ) as urlopen:
+            text = eval_run.call_api(
+                "system", "user", model, "test-key", config, endpoint
+            )
+
+        request = urlopen.call_args.args[0]
+        sent_body = json.loads(request.data)
+        self.assertEqual(text, "ok")
+        self.assertEqual(request.full_url, "https://api.nodecode.ai/v1/messages")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
+        self.assertIsNone(request.get_header("X-api-key"))
+        self.assertEqual(request.get_header("Anthropic-version"), "2023-06-01")
+        self.assertEqual(sent_body["model"], "nodecode-cyber-v1")
+        self.assertIs(sent_body["stream"], False)
+        self.assertEqual(sent_body["thinking"], {"type": "disabled"})
+
+    def test_nodecode_rejects_foreign_fields_model_variants_and_thinking_blocks(self) -> None:
+        config, endpoint, model = eval_run.resolve_provider("nodecode", "global_en", None)
+        mutations = (
+            ("missing stop_sequence", lambda body: body.pop("stop_sequence")),
+            ("non-null stop_sequence", lambda body: body.__setitem__("stop_sequence", "END")),
+            ("non-string stop_sequence", lambda body: body.__setitem__("stop_sequence", 7)),
+            ("foreign base_resp", lambda body: body.__setitem__("base_resp", {"status_code": 0, "status_msg": "success"})),
+            ("foreign container", lambda body: body.__setitem__("container", None)),
+            ("foreign stop_details", lambda body: body.__setitem__("stop_details", None)),
+            ("unknown top-level key", lambda body: body.__setitem__("provider_meta", {})),
+            ("null cache_read_input_tokens", lambda body: body["usage"].__setitem__("cache_read_input_tokens", None)),
+            ("foreign usage service_tier", lambda body: body["usage"].__setitem__("service_tier", "standard")),
+            ("unknown usage key", lambda body: body["usage"].__setitem__("future", 1)),
+            ("model suffix", lambda body: body.__setitem__("model", "nodecode-cyber-v1-20261210")),
+            ("model case mismatch", lambda body: body.__setitem__("model", "NODECODE-CYBER-V1")),
+            ("different catalog model", lambda body: body.__setitem__("model", "nodecode-decide-v1")),
+            ("text citations not allowed", lambda body: body["content"][0].__setitem__("citations", [])),
+            ("unrequested thinking block", lambda body: body["content"].insert(0, {"type": "thinking", "thinking": "plan", "signature": "sig"})),
+            ("empty-signature thinking block", lambda body: body["content"].insert(0, {"type": "thinking", "thinking": "plan", "signature": ""})),
+            ("malformed thinking block", lambda body: body["content"].insert(0, {"type": "thinking", "thinking": 7, "signature": "sig"})),
+        )
+        for label, mutate in mutations:
+            with self.subTest(case=label):
+                payload = completion_payload("nodecode", model)
+                mutate(payload)
+                with (
+                    mock.patch.object(
+                        eval_run,
+                        "_open_provider_request",
+                        return_value=FakeResponse(payload),
+                    ),
+                    self.assertRaises(eval_run.ProviderResponseError),
+                ):
+                    eval_run.call_api("system", "user", model, "key", config, endpoint)
+
+    def test_live_mode_requires_nodecode_key(self) -> None:
+        output = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "eval_run.py",
+                    "--provider",
+                    "nodecode",
+                    "--live",
+                    "--limit",
+                    "1",
+                    "--max-calls",
+                    "3",
+                    "--max-output-tokens",
+                    "3300",
+                ],
+            ),
+            mock.patch.dict(os.environ, {}, clear=True),
+            redirect_stdout(output),
+        ):
+            result = eval_run.main()
+
+        self.assertEqual(result, 2)
+        self.assertIn("NODECODE_API_KEY not set", output.getvalue())
+
+    def test_offline_plan_for_nodecode_does_not_require_key(self) -> None:
+        output = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["eval_run.py", "--provider", "nodecode", "--limit", "1"],
+            ),
+            mock.patch.dict(os.environ, {}, clear=True),
+            redirect_stdout(output),
+        ):
+            result = eval_run.main()
+
+        self.assertEqual(result, 0)
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan["mode"], "offline_plan")
+        self.assertEqual(plan["provider"], "nodecode")
+        self.assertEqual(plan["region"], "global_en")
+        self.assertEqual(plan["model"], "nodecode-cyber-v1")
+        self.assertFalse(plan["ledger_written"])
 
 
 if __name__ == "__main__":
